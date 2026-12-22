@@ -6,6 +6,13 @@ import { ContributeBadge } from './ContributeBadge';
 import vertexShader from '../shaders/blackhole.vert?raw';
 import fragmentShader from '../shaders/blackhole.frag?raw';
 
+// Close to the old fixed shader camera: 90 degree vertical field of view, 2 units
+// above the disk and 10 units back. The old camera looked straight ahead; this one
+// looks at the hole, so the hole now sits in the middle of the screen.
+const VIEW_FOV = 90;
+const INITIAL_CAMERA_POSITION = new THREE.Vector3(0, 2, -10);
+const BLACK_HOLE_CENTER = new THREE.Vector3(0, 0, 0);
+
 interface Annotation {
   id: string;
   position: { x: number; y: number };
@@ -88,17 +95,42 @@ export const GargantuaVisualization = () => {
 
     // A full-screen quad in clip space: no FOV maths, and resizing cannot distort it.
     const scene = new THREE.Scene();
-    const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+    const quadCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
     const geometry = new THREE.PlaneGeometry(2, 2);
+
+    // The 3D view. The shader ray-marches from this camera, so moving it moves the
+    // viewer around the black hole. The opening view matches the old fixed camera.
+    const viewCamera = new THREE.PerspectiveCamera(
+      VIEW_FOV,
+      window.innerWidth / window.innerHeight,
+      0.1,
+      100,
+    );
+    viewCamera.position.copy(INITIAL_CAMERA_POSITION);
+    viewCamera.lookAt(BLACK_HOLE_CENTER);
+
     const material = new THREE.ShaderMaterial({
       vertexShader,
       fragmentShader,
       uniforms: {
         uSpaceTexture: { value: null },
         uResolution: { value: new THREE.Vector2() },
+        uCamPos: { value: new THREE.Vector3() },
+        uCamBasis: { value: new THREE.Matrix3() },
+        uTanHalfFov: { value: 1 },
       },
     });
     scene.add(new THREE.Mesh(geometry, material));
+
+    // Copy the view camera into the shader before each draw.
+    const syncCameraUniforms = () => {
+      viewCamera.updateMatrixWorld();
+      material.uniforms.uCamPos.value.copy(viewCamera.position);
+      material.uniforms.uCamBasis.value.setFromMatrix4(viewCamera.matrixWorld);
+      material.uniforms.uTanHalfFov.value = Math.tan(
+        THREE.MathUtils.degToRad(viewCamera.fov) / 2,
+      );
+    };
 
     let disposed = false;
     let textureLoaded = false;
@@ -117,7 +149,8 @@ export const GargantuaVisualization = () => {
       frameId = requestAnimationFrame(() => {
         frameId = 0;
         if (disposed) return;
-        renderer.render(scene, camera);
+        syncCameraUniforms();
+        renderer.render(scene, quadCamera);
       });
     };
 
@@ -130,6 +163,9 @@ export const GargantuaVisualization = () => {
         texture.dispose();
         return;
       }
+      // The sky is equirectangular and the shader picks its mip level by hand,
+      // so it needs mipmaps and must wrap across the seam.
+      texture.wrapS = THREE.RepeatWrapping;
       spaceTexture = texture;
       material.uniforms.uSpaceTexture.value = texture;
       textureLoaded = true;
@@ -139,6 +175,8 @@ export const GargantuaVisualization = () => {
     const handleResize = () => {
       renderer.setPixelRatio(getPixelRatio());
       renderer.setSize(window.innerWidth, window.innerHeight);
+      viewCamera.aspect = window.innerWidth / window.innerHeight;
+      viewCamera.updateProjectionMatrix();
       updateResolution();
       requestRender();
     };
