@@ -12,3 +12,72 @@ body {
   overflow: hidden;
   background: #000;
 }
+.contribute-badge {
+  position: fixed;
+  right: max(16px, env(safe-area-inset-right));
+  bottom: max(16px, env(safe-area-inset-bottom));
+  z-index: 200;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(10, 10, 14, 0.6);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  color: #fff;
+  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  font-size: 14px;
+  line-height: 1.2;
+  text-decoration: none;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
+  transition: background 0.2s ease, border-color 0.2s ease, transform 0.2s ease;
+}
+
+.contribute-badge:hover,
+.contribute-badge:focus-visible {
+  background: rgba(30, 30, 40, 0.85);
+  border-color: rgba(255, 170, 80, 0.7);
+  transform: translateY(-2px);
+}
+
+.contribute-badge:focus-visible {
+  outline: 2px solid rgba(255, 170, 80, 0.9);
+  outline-offset: 2px;
+}
+
+.contribute-badge__icon {
+  flex-shrink: 0;
+}
+
+.contribute-badge__text {
+  display: flex;
+  flex-direction: column;
+}
+
+.contribute-badge__sub {
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.65);
+}
+
+/* On small screens show just the icon and a short label */
+@media (max-width: 600px) {
+  .contribute-badge {
+    padding: 8px 12px;
+    gap: 8px;
+  }
+  .contribute-badge__sub {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .contribute-badge {
+    transition: none;
+  }
+  .contribute-badge:hover,
+  .contribute-badge:focus-visible {
+    transform: none;
+  }
+}

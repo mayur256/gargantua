@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { Tooltip } from 'react-tooltip';
 // import { Controls } from './Controls';
+import { ContributeBadge } from './ContributeBadge';
 import vertexShader from '../shaders/blackhole.vert?raw';
 import fragmentShader from '../shaders/blackhole.frag?raw';
 
@@ -187,6 +188,8 @@ export const GargantuaVisualization = () => {
         onToggleAnnotations={setShowAnnotations}
         onSpeedChange={setAnimationSpeed}
       /> */}
+
+      <ContributeBadge />
 
       {/* Title */}
       <div style={{
