@@ -1,9 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { TrackballControls } from 'three/examples/jsm/controls/TrackballControls.js';
-import { Tooltip } from 'react-tooltip';
-// import { Controls } from './Controls';
 import { ContributeBadge } from './ContributeBadge';
+import { InfoTooltip, type TooltipState } from './InfoTooltip';
+import { traceTap } from '../physics/screenRay';
+import { describeHit } from '../physics/describeHit';
+import { findLabels, type ScreenLabel } from '../physics/findLabels';
+import { InfoLabels, InfoToggle } from './InfoLabels';
 import vertexShader from '../shaders/blackhole.vert?raw';
 import fragmentShader from '../shaders/blackhole.frag?raw';
 
@@ -18,46 +21,46 @@ const BLACK_HOLE_CENTER = new THREE.Vector3(0, 0, 0);
 const MIN_CAMERA_DISTANCE = 6;
 const MAX_CAMERA_DISTANCE = 30;
 
-interface Annotation {
-  id: string;
-  position: { x: number; y: number };
-  title: string;
-  description: string;
-}
+// Tooltips: a press that moves less than this, and is released this fast, is a tap.
+const TAP_MAX_MOVE = 8; // px
+const TAP_MAX_MS = 450;
+// A resting mouse shows its tooltip after this long.
+const HOVER_DELAY_MS = 350;
+// Finger taps also check this far around the tap, because the photon ring is thin.
+const TOUCH_TAP_RADIUS = 10; // px
+// One shared empty list, so clearing labels on every camera frame doesn't re-render.
+const NO_LABELS: ScreenLabel[] = [];
+// A finger tap nudges the trackball a tiny bit, and it then eases on for a moment.
+// Moves smaller than this keep the tooltip and labels up instead of flickering them.
+const SIGNIFICANT_TURN = THREE.MathUtils.degToRad(1.5);
+const SIGNIFICANT_ZOOM = 0.02; // 2% of the distance to the hole
 
 export const GargantuaVisualization = () => {
   const mountRef = useRef<HTMLDivElement>(null);
 
-  const [showAnnotations] = useState(false);
   // The "Drag to orbit" hint fades out once the visitor has moved the camera.
   const [hasOrbited, setHasOrbited] = useState(false);
 
-  const annotations: Annotation[] = [
-    {
-      id: 'event-horizon',
-      position: { x: 50, y: 50 },
-      title: 'Event Horizon',
-      description: 'The boundary beyond which nothing can escape the black hole\'s gravitational pull. Located at the Schwarzschild radius (Rs = 2GM/c²).'
-    },
-    {
-      id: 'photon-sphere',
-      position: { x: 42, y: 42 },
-      title: 'Photon Sphere',
-      description: 'The spherical region where photons can orbit the black hole. Located at 1.5 times the Schwarzschild radius (1.5Rs).'
-    },
-    {
-      id: 'accretion-disk',
-      position: { x: 35, y: 65 },
-      title: 'Accretion Disk',
-      description: 'Hot, rotating disk of matter spiraling into the black hole. Material heats up due to friction, glowing at millions of degrees.'
-    },
-    {
-      id: 'gravitational-lensing',
-      position: { x: 25, y: 25 },
-      title: 'Gravitational Lensing',
-      description: 'The bending of light rays due to the black hole\'s intense gravitational field, creating the characteristic distortion effect.'
+  const [tooltip, setTooltip] = useState<TooltipState | null>(null);
+  const [showLabels, setShowLabels] = useState(false);
+  const [labels, setLabels] = useState<ScreenLabel[]>(NO_LABELS);
+  // Goes up each time the camera comes to rest, so labels are placed again.
+  const [restCount, setRestCount] = useState(0);
+  const viewCameraRef = useRef<THREE.PerspectiveCamera | null>(null);
+
+  // Place the labels once the camera is still. This traces about a thousand rays in
+  // JavaScript, once per stop, and only while labels are switched on.
+  useEffect(() => {
+    const camera = viewCameraRef.current;
+    if (!showLabels || !camera) {
+      setLabels(NO_LABELS);
+      return;
     }
-  ];
+    const timer = window.setTimeout(() => {
+      setLabels(findLabels(camera, window.innerWidth, window.innerHeight));
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [showLabels, restCount]);
 
   useEffect(() => {
     const mount = mountRef.current;
@@ -122,6 +125,7 @@ export const GargantuaVisualization = () => {
     );
     viewCamera.position.copy(INITIAL_CAMERA_POSITION);
     viewCamera.lookAt(BLACK_HOLE_CENTER);
+    viewCameraRef.current = viewCamera;
 
     const material = new THREE.ShaderMaterial({
       vertexShader,
@@ -162,6 +166,7 @@ export const GargantuaVisualization = () => {
     // the camera during this frame's update().
     let needsDraw = true;
     let cameraMoved = false;
+    let movedSinceRest = true; // the first still frame counts as a stop
 
     const requestRender = () => {
       if (disposed || !textureLoaded || frameId) return;
@@ -178,6 +183,11 @@ export const GargantuaVisualization = () => {
         } else if (!cameraMoved) {
           // The camera has come to rest, so draw this frame at full resolution.
           setLowResWhileMoving(false);
+          if (movedSinceRest) {
+            movedSinceRest = false;
+            markPlaced();
+            setRestCount((n) => n + 1);
+          }
         }
         if (!needsDraw) return;
         needsDraw = false;
@@ -215,8 +225,32 @@ export const GargantuaVisualization = () => {
     controls.minDistance = MIN_CAMERA_DISTANCE;
     controls.maxDistance = MAX_CAMERA_DISTANCE;
     // The trackball remembers the camera as it is now, so reset() returns here.
+
+    // Where the camera was when the tooltip and labels were last placed. Only a real
+    // move away from there hides them; the small drift after a tap does not.
+    const placedAtPosition = viewCamera.position.clone();
+    const placedAtRotation = viewCamera.quaternion.clone();
+    const markPlaced = () => {
+      placedAtPosition.copy(viewCamera.position);
+      placedAtRotation.copy(viewCamera.quaternion);
+    };
+    const movedSignificantly = () =>
+      viewCamera.quaternion.angleTo(placedAtRotation) > SIGNIFICANT_TURN ||
+      Math.abs(viewCamera.position.length() - placedAtPosition.length()) >
+        placedAtPosition.length() * SIGNIFICANT_ZOOM;
+
     const handleCameraChange = () => {
       cameraMoved = true;
+      if (!movedSinceRest && movedSignificantly()) {
+        movedSinceRest = true;
+        setTooltip(null); // it described what was under the pointer before the move
+        setLabels(NO_LABELS); // hidden while moving, placed again when it stops
+      }
+      if (movedSinceRest && userIsInteracting) {
+        // Only a real drag or zoom drops to low resolution, so a tap doesn't flash
+        // the picture to low resolution and back.
+        setLowResWhileMoving(true);
+      }
       redraw();
     };
     controls.addEventListener('change', handleCameraChange);
@@ -225,10 +259,7 @@ export const GargantuaVisualization = () => {
     const handleInteractionStart = () => {
       userIsInteracting = true;
       setHasOrbited(true);
-      // Resizing the drawing buffer clears the canvas, so redraw straight away
-      // rather than showing black until the pointer first moves.
-      setLowResWhileMoving(true);
-      redraw();
+      requestRender(); // poll the trackball while the pointer is down
     };
     const handleInteractionEnd = () => {
       userIsInteracting = false;
@@ -236,6 +267,70 @@ export const GargantuaVisualization = () => {
     };
     controls.addEventListener('start', handleInteractionStart);
     controls.addEventListener('end', handleInteractionEnd);
+
+    // Tap (or click) on any part of the image to learn what it is. A mouse that rests
+    // over the image shows the same tooltip after a short pause. Each one traces just
+    // that one ray in JavaScript, so it costs nothing on the GPU and draws nothing.
+    const explainPoint = (x: number, y: number, mode: TooltipState['mode']) => {
+      const hit = traceTap(
+        viewCamera,
+        window.innerWidth,
+        window.innerHeight,
+        x,
+        y,
+        mode === 'card' ? TOUCH_TAP_RADIUS : 0,
+      );
+      const description = describeHit(hit, viewCamera.position.length());
+      setTooltip({ description, x, y, mode });
+    };
+
+    let press: { id: number; x: number; y: number; time: number } | null = null;
+    let hoverTimer = 0;
+    let hoverShownAt: { x: number; y: number } | null = null;
+    const clearHover = () => {
+      if (hoverTimer) window.clearTimeout(hoverTimer);
+      hoverTimer = 0;
+    };
+
+    const handlePointerDown = (event: PointerEvent) => {
+      clearHover();
+      press = { id: event.pointerId, x: event.clientX, y: event.clientY, time: performance.now() };
+    };
+    const handlePointerUp = (event: PointerEvent) => {
+      if (!press || press.id !== event.pointerId) return;
+      const moved = Math.hypot(event.clientX - press.x, event.clientY - press.y);
+      const quick = performance.now() - press.time < TAP_MAX_MS;
+      press = null;
+      if (moved > TAP_MAX_MOVE || !quick) return; // that was a drag, not a tap
+      explainPoint(event.clientX, event.clientY, event.pointerType === 'mouse' ? 'float' : 'card');
+      if (event.pointerType === 'mouse') hoverShownAt = { x: event.clientX, y: event.clientY };
+    };
+    const handlePointerMove = (event: PointerEvent) => {
+      if (event.pointerType !== 'mouse' || event.buttons !== 0) return;
+      if (
+        hoverShownAt &&
+        Math.hypot(event.clientX - hoverShownAt.x, event.clientY - hoverShownAt.y) > TAP_MAX_MOVE
+      ) {
+        hoverShownAt = null;
+        setTooltip((current) => (current?.mode === 'float' ? null : current));
+      }
+      clearHover();
+      const { clientX, clientY } = event;
+      hoverTimer = window.setTimeout(() => {
+        hoverTimer = 0;
+        explainPoint(clientX, clientY, 'float');
+        hoverShownAt = { x: clientX, y: clientY };
+      }, HOVER_DELAY_MS);
+    };
+    const handlePointerLeave = () => {
+      clearHover();
+      hoverShownAt = null;
+      setTooltip((current) => (current?.mode === 'float' ? null : current));
+    };
+    renderer.domElement.addEventListener('pointerdown', handlePointerDown);
+    renderer.domElement.addEventListener('pointerup', handlePointerUp);
+    renderer.domElement.addEventListener('pointermove', handlePointerMove);
+    renderer.domElement.addEventListener('pointerleave', handlePointerLeave);
 
     // Double-click (or double-tap) goes back to the opening view.
     const handleDoubleClick = () => controls.reset();
@@ -264,6 +359,9 @@ export const GargantuaVisualization = () => {
       viewCamera.updateProjectionMatrix();
       controls.handleResize(); // the trackball maps drags using the screen size
       updateResolution();
+      movedSinceRest = true;
+      setTooltip(null);
+      setLabels(NO_LABELS);
       redraw();
     };
     window.addEventListener('resize', handleResize);
@@ -289,6 +387,11 @@ export const GargantuaVisualization = () => {
       controls.removeEventListener('start', handleInteractionStart);
       controls.removeEventListener('end', handleInteractionEnd);
       canvas.removeEventListener('dblclick', handleDoubleClick);
+      canvas.removeEventListener('pointerdown', handlePointerDown);
+      canvas.removeEventListener('pointerup', handlePointerUp);
+      canvas.removeEventListener('pointermove', handlePointerMove);
+      canvas.removeEventListener('pointerleave', handlePointerLeave);
+      clearHover();
       controls.dispose();
       canvas.removeEventListener('webglcontextlost', handleContextLost);
       canvas.removeEventListener('webglcontextrestored', handleContextRestored);
@@ -297,6 +400,7 @@ export const GargantuaVisualization = () => {
       material.dispose();
       renderer.dispose();
       if (canvas.parentNode === mount) mount.removeChild(canvas);
+      viewCameraRef.current = null;
     };
   }, []);
 
@@ -312,19 +416,13 @@ export const GargantuaVisualization = () => {
         }}
       />
 
-      {/* Controls */}
-      {/* <Controls
-        onToggleAnnotations={setShowAnnotations}
-        onSpeedChange={setAnimationSpeed}
-      /> */}
-
       <ContributeBadge />
 
       <div
         className={`orbit-hint${hasOrbited ? ' orbit-hint--hidden' : ''}`}
         aria-hidden={hasOrbited}
       >
-        Drag to rotate any way · Scroll or pinch to zoom · Double-click to reset
+        Drag to rotate · Scroll or pinch to zoom · Tap any part to learn about it
       </div>
 
       {/* Title */}
@@ -341,64 +439,23 @@ export const GargantuaVisualization = () => {
         Gargantua Black Hole
       </div>
 
-      {/* Annotation overlays */}
-      {showAnnotations && annotations.map((annotation) => (
-        <div
-          key={annotation.id}
-          data-tooltip-id={annotation.id}
-          data-tooltip-content={annotation.description}
-          style={{
-            position: 'absolute',
-            left: `${annotation.position.x}%`,
-            top: `${annotation.position.y}%`,
-            width: '12px',
-            height: '12px',
-            borderRadius: '50%',
-            backgroundColor: 'rgba(255, 255, 255, 0.9)',
-            border: '2px solid rgba(255, 255, 255, 1)',
-            cursor: 'pointer',
-            transform: 'translate(-50%, -50%)',
-            zIndex: 10,
-            animation: 'pulse 2s infinite',
-            boxShadow: '0 0 10px rgba(255, 255, 255, 0.5)'
+      <InfoToggle on={showLabels} onToggle={() => setShowLabels((on) => !on)} />
+      {showLabels && (
+        <InfoLabels
+          labels={labels}
+          onSelect={(label) => {
+            const touch = window.matchMedia('(hover: none)').matches;
+            setTooltip({
+              description: describeHit(label.hit, viewCameraRef.current?.position.length() ?? 0),
+              x: label.x,
+              y: label.y,
+              mode: touch ? 'card' : 'float',
+            });
           }}
         />
-      ))}
+      )}
 
-      {/* Tooltips */}
-      {annotations.map((annotation) => (
-        <Tooltip
-          key={`tooltip-${annotation.id}`}
-          id={annotation.id}
-          place="top"
-          style={{
-            backgroundColor: 'rgba(0, 0, 0, 0.95)',
-            color: 'white',
-            borderRadius: '8px',
-            padding: '16px',
-            maxWidth: '320px',
-            fontSize: '14px',
-            lineHeight: '1.5',
-            border: '1px solid rgba(255, 255, 255, 0.2)',
-            boxShadow: '0 4px 20px rgba(0, 0, 0, 0.5)'
-          }}
-        />
-      ))}
-
-      {/* CSS for animations */}
-      <style>{`
-        @keyframes pulse {
-          0% {
-            box-shadow: 0 0 0 0 rgba(255, 255, 255, 0.7);
-          }
-          70% {
-            box-shadow: 0 0 0 10px rgba(255, 255, 255, 0);
-          }
-          100% {
-            box-shadow: 0 0 0 0 rgba(255, 255, 255, 0);
-          }
-        }
-      `}</style>
+      {tooltip && <InfoTooltip tooltip={tooltip} onClose={() => setTooltip(null)} />}
     </div>
   );
 };

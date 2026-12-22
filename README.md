@@ -9,8 +9,8 @@ An interactive, scientifically inspired visualization of the Gargantua black hol
 - **Event Horizon**: Accurate representation of the point of no return
 - **Accretion Disk**: Animated rotating disk with temperature gradients
 - **Photon Sphere**: Glowing ring where photons orbit the black hole
-- **Interactive Annotations**: Hover over white dots to learn about different regions
-- **Tooltips**: Detailed scientific explanations for each component
+- **Tap to explain**: Tap, click or hover over any part of the image to learn what it is (event horizon, photon ring, bright or dim side of the disk, the lensed far side, bent starlight), with a live number for that spot
+- **Labels**: The "i" button shows named dots that follow the view
 - **Real-time Animation**: Time-based shader uniforms for dynamic effects
 - **Responsive**: Fullscreen rendering that adapts to window resizing
 - **Controls**: Toggle annotations and adjust animation speed
@@ -37,9 +37,16 @@ src/
 │   ├── BlackHole.tsx              # Basic Three.js component
 │   ├── BlackHoleWithAnnotations.tsx # Component with tooltips
 │   ├── GargantuaVisualization.tsx # Complete visualization
+│   ├── InfoTooltip.tsx            # Tap/hover tooltip and phone card
+│   ├── InfoLabels.tsx             # "i" button and labelled dots
 │   └── Controls.tsx               # UI controls
 ├── hooks/
 │   └── useBlackHole.ts           # Custom hook for state management
+├── physics/
+│   ├── traceRay.ts               # One-ray copy of the shader's ray march
+│   ├── describeHit.ts            # Plain-language text for each kind of spot
+│   ├── screenRay.ts              # Screen point -> ray, like the shader builds it
+│   └── findLabels.ts             # Places the labelled dots on the lensed image
 ├── shaders/
 │   ├── blackhole.vert            # Vertex shader
 │   └── blackhole.frag            # Fragment shader with physics
