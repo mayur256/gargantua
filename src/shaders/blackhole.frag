@@ -90,6 +90,22 @@ vec4 sampleSky(vec3 dir, vec2 dx, vec2 dy) {
 }
 
 vec4 raytrace(vec3 rayDir, vec3 rayPos, vec2 skyDx, vec2 skyDy) {
+    // When the camera is zoomed out past ESCAPE_RADIUS, the space in between bends
+    // light by a negligible amount, so jump the ray straight to that sphere instead
+    // of marching through empty space. Rays that miss the sphere just see the sky.
+    // (cross(rayPos, rayDir) is the same anywhere on a straight line, so the
+    // angular momentum below is unchanged by the jump.)
+    float startDist2 = dot(rayPos, rayPos);
+    if (startDist2 > ESCAPE_RADIUS * ESCAPE_RADIUS) {
+        float b = dot(rayPos, rayDir);
+        float c = startDist2 - ESCAPE_RADIUS * ESCAPE_RADIUS;
+        float disc = b * b - c;
+        if (b >= 0.0 || disc <= 0.0) {
+            return sampleSky(rayDir, skyDx, skyDy);
+        }
+        rayPos += rayDir * (-b - sqrt(disc));
+    }
+
     vec3 angularMomentum = cross(rayPos, rayDir);
     float h2 = dot(angularMomentum, angularMomentum);
 

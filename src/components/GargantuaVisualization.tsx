@@ -89,8 +89,15 @@ export const GargantuaVisualization = () => {
       console.warn(`Software WebGL detected (${gpuName}); rendering at reduced resolution.`);
     }
 
+    // While the camera is moving, draw at half resolution (a quarter of the pixels)
+    // so dragging stays smooth, then draw one sharp frame once it comes to rest.
+    const MOVING_RESOLUTION_SCALE = 0.5;
+    let lowResWhileMoving = false;
+
     const getPixelRatio = () =>
-      Math.min(window.devicePixelRatio, MAX_PIXEL_RATIO) * (isSoftware ? 0.5 : 1);
+      Math.min(window.devicePixelRatio, MAX_PIXEL_RATIO) *
+      (isSoftware ? 0.5 : 1) *
+      (lowResWhileMoving ? MOVING_RESOLUTION_SCALE : 1);
 
     renderer.setPixelRatio(getPixelRatio());
     renderer.setSize(window.innerWidth, window.innerHeight);
@@ -104,7 +111,7 @@ export const GargantuaVisualization = () => {
     const geometry = new THREE.PlaneGeometry(2, 2);
 
     // The 3D view. The shader ray-marches from this camera, so moving it moves the
-    // viewer around the black hole. The opening view matches the old fixed camera.
+    // viewer around the black hole. The opening view is close to the old fixed camera.
     const viewCamera = new THREE.PerspectiveCamera(
       VIEW_FOV,
       window.innerWidth / window.innerHeight,
@@ -147,8 +154,8 @@ export const GargantuaVisualization = () => {
       material.uniforms.uResolution.value.copy(size);
     };
 
-    // The scene is static (nothing in the shader depends on time), so render only
-    // when something changes instead of re-running the heavy shader 60 times a second.
+    // Nothing in the shader depends on time, so render only when the camera moves or
+    // the window changes, instead of re-running the heavy shader 60 times a second.
     const requestRender = () => {
       if (disposed || !textureLoaded || frameId) return;
       frameId = requestAnimationFrame(() => {
@@ -156,13 +163,26 @@ export const GargantuaVisualization = () => {
         if (disposed) return;
         // While damping is easing the camera to a stop, update() moves it a little and
         // fires 'change', which queues the next frame. Once it settles, frames stop.
-        controls.update();
+        const stillMoving = controls.update();
+        if (!userIsInteracting && !stillMoving) {
+          // The camera has come to rest, so this frame is drawn at full resolution.
+          setLowResWhileMoving(false);
+        }
         syncCameraUniforms();
         renderer.render(scene, quadCamera);
       });
     };
 
     updateResolution();
+
+    const setLowResWhileMoving = (lowRes: boolean) => {
+      if (lowResWhileMoving === lowRes) return;
+      lowResWhileMoving = lowRes;
+      renderer.setPixelRatio(getPixelRatio());
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      updateResolution();
+    };
+    let userIsInteracting = false;
 
     // Drag to orbit, scroll or pinch to zoom. The controls fire 'change' whenever the
     // camera moves, and we draw one frame per change, so an idle page costs nothing.
@@ -178,6 +198,21 @@ export const GargantuaVisualization = () => {
     controls.update();
     controls.saveState(); // so a double-click can return to the opening view
     controls.addEventListener('change', requestRender);
+
+    // 'start' and 'end' bracket a drag, a pinch or a scroll-wheel step.
+    const handleInteractionStart = () => {
+      userIsInteracting = true;
+      // Resizing the drawing buffer clears the canvas, so redraw straight away
+      // rather than showing black until the pointer first moves.
+      setLowResWhileMoving(true);
+      requestRender();
+    };
+    const handleInteractionEnd = () => {
+      userIsInteracting = false;
+      requestRender(); // lets the frame loop notice when the camera settles
+    };
+    controls.addEventListener('start', handleInteractionStart);
+    controls.addEventListener('end', handleInteractionEnd);
 
     // Double-click (or double-tap) goes back to the opening view.
     const handleDoubleClick = () => controls.reset();
@@ -227,6 +262,8 @@ export const GargantuaVisualization = () => {
       if (frameId) cancelAnimationFrame(frameId);
       window.removeEventListener('resize', handleResize);
       controls.removeEventListener('change', requestRender);
+      controls.removeEventListener('start', handleInteractionStart);
+      controls.removeEventListener('end', handleInteractionEnd);
       canvas.removeEventListener('dblclick', handleDoubleClick);
       controls.dispose();
       canvas.removeEventListener('webglcontextlost', handleContextLost);
