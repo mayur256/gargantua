@@ -30,6 +30,10 @@ const HOVER_DELAY_MS = 350;
 const TOUCH_TAP_RADIUS = 10; // px
 // One shared empty list, so clearing labels on every camera frame doesn't re-render.
 const NO_LABELS: ScreenLabel[] = [];
+// A finger tap nudges the trackball a tiny bit, and it then eases on for a moment.
+// Moves smaller than this keep the tooltip and labels up instead of flickering them.
+const SIGNIFICANT_TURN = THREE.MathUtils.degToRad(1.5);
+const SIGNIFICANT_ZOOM = 0.02; // 2% of the distance to the hole
 
 export const GargantuaVisualization = () => {
   const mountRef = useRef<HTMLDivElement>(null);
@@ -181,6 +185,7 @@ export const GargantuaVisualization = () => {
           setLowResWhileMoving(false);
           if (movedSinceRest) {
             movedSinceRest = false;
+            markPlaced();
             setRestCount((n) => n + 1);
           }
         }
@@ -220,11 +225,32 @@ export const GargantuaVisualization = () => {
     controls.minDistance = MIN_CAMERA_DISTANCE;
     controls.maxDistance = MAX_CAMERA_DISTANCE;
     // The trackball remembers the camera as it is now, so reset() returns here.
+
+    // Where the camera was when the tooltip and labels were last placed. Only a real
+    // move away from there hides them; the small drift after a tap does not.
+    const placedAtPosition = viewCamera.position.clone();
+    const placedAtRotation = viewCamera.quaternion.clone();
+    const markPlaced = () => {
+      placedAtPosition.copy(viewCamera.position);
+      placedAtRotation.copy(viewCamera.quaternion);
+    };
+    const movedSignificantly = () =>
+      viewCamera.quaternion.angleTo(placedAtRotation) > SIGNIFICANT_TURN ||
+      Math.abs(viewCamera.position.length() - placedAtPosition.length()) >
+        placedAtPosition.length() * SIGNIFICANT_ZOOM;
+
     const handleCameraChange = () => {
       cameraMoved = true;
-      movedSinceRest = true;
-      setTooltip(null); // it described what was under the pointer before the move
-      setLabels(NO_LABELS); // hidden while moving, placed again when it stops
+      if (!movedSinceRest && movedSignificantly()) {
+        movedSinceRest = true;
+        setTooltip(null); // it described what was under the pointer before the move
+        setLabels(NO_LABELS); // hidden while moving, placed again when it stops
+      }
+      if (movedSinceRest && userIsInteracting) {
+        // Only a real drag or zoom drops to low resolution, so a tap doesn't flash
+        // the picture to low resolution and back.
+        setLowResWhileMoving(true);
+      }
       redraw();
     };
     controls.addEventListener('change', handleCameraChange);
@@ -233,10 +259,7 @@ export const GargantuaVisualization = () => {
     const handleInteractionStart = () => {
       userIsInteracting = true;
       setHasOrbited(true);
-      // Resizing the drawing buffer clears the canvas, so redraw straight away
-      // rather than showing black until the pointer first moves.
-      setLowResWhileMoving(true);
-      redraw();
+      requestRender(); // poll the trackball while the pointer is down
     };
     const handleInteractionEnd = () => {
       userIsInteracting = false;
