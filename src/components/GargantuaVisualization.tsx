@@ -14,14 +14,6 @@ interface Annotation {
 
 export const GargantuaVisualization = () => {
   const mountRef = useRef<HTMLDivElement>(null);
-  const sceneRef = useRef<{
-    scene: THREE.Scene;
-    camera: THREE.PerspectiveCamera;
-    renderer: THREE.WebGLRenderer;
-    material: THREE.ShaderMaterial;
-    canvasMesh: THREE.Mesh;
-    startTime: number;
-  }>(null);
 
   const [showAnnotations] = useState(false);
 
@@ -53,101 +45,128 @@ export const GargantuaVisualization = () => {
   ];
 
   useEffect(() => {
-    if (!mountRef.current) return;
+    const mount = mountRef.current;
+    if (!mount) return;
 
-    const width = window.innerWidth;
-    const height = window.innerHeight;
+    // The ray march runs once per pixel, so pixel count is the main cost.
+    // Rendering above 1x device pixels costs 2.25x more at 1.5x for little visible gain.
+    const MAX_PIXEL_RATIO = 1;
 
-    const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(
-      75,
-      width / height,
-      0.1,
-      1000
-    );
-    camera.position.z = 1;
-
-    const pixelRatio = Math.min(window.devicePixelRatio, 1.5); // Clamp pixel ratio
-    const renderer = new THREE.WebGLRenderer({ antialias: true });
-    renderer.setPixelRatio(pixelRatio);
-    renderer.setSize(width, height);
-    mountRef.current.appendChild(renderer.domElement);
-
-    // Load the texture first
-    new THREE.TextureLoader().load("./space_8k.jpg", (spaceTexture) => {
-      // Calculate geometry based on FOV
-      const degToRad = (deg: number) => (deg * Math.PI) / 180;
-      const fovRadians = degToRad(camera.fov);
-      const yFov = camera.position.z * Math.tan(fovRadians / 2) * 2;
-      const canvasGeometry = new THREE.PlaneGeometry(yFov * camera.aspect, yFov);
-
-      // Now safely create material
-      const material = new THREE.ShaderMaterial({
-        vertexShader,
-        fragmentShader,
-        uniforms: {
-          uSpaceTexture: { value: spaceTexture },
-          uResolution: {
-            value: new THREE.Vector2(width * pixelRatio, height * pixelRatio),
-          }
-        }
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({
+        antialias: false, // MSAA does nothing for a full-screen shader, it only costs memory
+        powerPreference: 'high-performance', // pick the discrete GPU on dual-GPU laptops
       });
+    } catch (err) {
+      console.error('WebGL is not available', err);
+      return;
+    }
 
-      const canvasMesh = new THREE.Mesh(canvasGeometry, material);
-      scene.add(canvasMesh);
+    // On Linux, Chrome often falls back to software rendering (SwiftShader / llvmpipe)
+    // when the GPU driver is blocklisted. There the shader runs on the CPU, so render
+    // at half resolution to keep the page responsive.
+    const gl = renderer.getContext();
+    const debugInfo = gl.getExtension('WEBGL_debug_renderer_info');
+    const gpuName = debugInfo
+      ? String(gl.getParameter(debugInfo.UNMASKED_RENDERER_WEBGL))
+      : String(gl.getParameter(gl.RENDERER));
+    const isSoftware = /swiftshader|llvmpipe|softpipe|software|basic render/i.test(gpuName);
+    if (isSoftware) {
+      console.warn(`Software WebGL detected (${gpuName}); rendering at reduced resolution.`);
+    }
 
-      const startTime = Date.now();
-      sceneRef.current = { scene, camera, renderer, material, canvasMesh, startTime };
+    const getPixelRatio = () =>
+      Math.min(window.devicePixelRatio, MAX_PIXEL_RATIO) * (isSoftware ? 0.5 : 1);
 
-      // Start animation loop
-      const animate = () => {
-        if (!sceneRef.current) return;
-        renderer.render(scene, camera);
-        requestAnimationFrame(animate);
-      };
-      animate();
+    renderer.setPixelRatio(getPixelRatio());
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.domElement.style.width = '100%';
+    renderer.domElement.style.height = '100%';
+    mount.appendChild(renderer.domElement);
+
+    // A full-screen quad in clip space: no FOV maths, and resizing cannot distort it.
+    const scene = new THREE.Scene();
+    const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+    const geometry = new THREE.PlaneGeometry(2, 2);
+    const material = new THREE.ShaderMaterial({
+      vertexShader,
+      fragmentShader,
+      uniforms: {
+        uSpaceTexture: { value: null },
+        uResolution: { value: new THREE.Vector2() },
+      },
     });
+    scene.add(new THREE.Mesh(geometry, material));
 
-    // Handle resize
-    const handleResize = () => {
-      if (!sceneRef.current) return;
+    let disposed = false;
+    let textureLoaded = false;
+    let spaceTexture: THREE.Texture | null = null;
+    let frameId = 0;
 
-      const width = window.innerWidth;
-      const height = window.innerHeight;
-      const pixelRatio = Math.min(window.devicePixelRatio, 1.5);
-
-      sceneRef.current.renderer.setSize(width, height);
-      sceneRef.current.material.uniforms.uResolution.value.set(
-        width * pixelRatio,
-        height * pixelRatio
-      );
-
-      sceneRef.current.camera.aspect = width / height;
-      sceneRef.current.camera.updateProjectionMatrix();
-
-      const degToRad = (deg: number) => (deg * Math.PI) / 180;
-      const fovRadians = degToRad(sceneRef.current.camera.fov);
-      const yFov = sceneRef.current.camera.position.z * Math.tan(fovRadians / 2) * 2;
-
-      sceneRef.current.canvasMesh.scale.set(
-        yFov * sceneRef.current.camera.aspect,
-        yFov,
-        1
-      );
+    const updateResolution = () => {
+      const size = renderer.getDrawingBufferSize(new THREE.Vector2());
+      material.uniforms.uResolution.value.copy(size);
     };
 
+    // The scene is static (nothing in the shader depends on time), so render only
+    // when something changes instead of re-running the heavy shader 60 times a second.
+    const requestRender = () => {
+      if (disposed || !textureLoaded || frameId) return;
+      frameId = requestAnimationFrame(() => {
+        frameId = 0;
+        if (disposed) return;
+        renderer.render(scene, camera);
+      });
+    };
+
+    updateResolution();
+
+    // 4K is enough: on a 1080p or 1440p screen the 8K version was being shrunk anyway,
+    // and it used about 4x the GPU memory and download size.
+    new THREE.TextureLoader().load('./space_4k.jpg', (texture) => {
+      if (disposed) {
+        texture.dispose();
+        return;
+      }
+      spaceTexture = texture;
+      material.uniforms.uSpaceTexture.value = texture;
+      textureLoaded = true;
+      requestRender();
+    });
+
+    const handleResize = () => {
+      renderer.setPixelRatio(getPixelRatio());
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      updateResolution();
+      requestRender();
+    };
     window.addEventListener('resize', handleResize);
 
-    // Cleanup
+    // If the GPU resets (a long frame can trip the driver watchdog), draw again once
+    // the context comes back instead of leaving a black screen.
+    const canvas = renderer.domElement;
+    const handleContextLost = (event: Event) => {
+      event.preventDefault();
+      console.warn('WebGL context lost');
+    };
+    const handleContextRestored = () => requestRender();
+    canvas.addEventListener('webglcontextlost', handleContextLost);
+    canvas.addEventListener('webglcontextrestored', handleContextRestored);
+
+    // Cleanup runs even if the texture has not loaded yet. Before, an early cleanup
+    // (React StrictMode mounts twice in dev) left a second renderer looping forever.
     return () => {
+      disposed = true;
+      if (frameId) cancelAnimationFrame(frameId);
       window.removeEventListener('resize', handleResize);
-      if (sceneRef.current) {
-        mountRef.current?.removeChild(sceneRef.current.renderer.domElement);
-        sceneRef.current.renderer.dispose();
-        sceneRef.current.canvasMesh.geometry.dispose();
-        sceneRef.current.material.dispose();
-        sceneRef.current = null;
-      }
+      canvas.removeEventListener('webglcontextlost', handleContextLost);
+      canvas.removeEventListener('webglcontextrestored', handleContextRestored);
+      spaceTexture?.dispose();
+      geometry.dispose();
+      material.dispose();
+      renderer.dispose();
+      if (canvas.parentNode === mount) mount.removeChild(canvas);
     };
   }, []);
 
