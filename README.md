@@ -11,6 +11,8 @@ An interactive, scientifically inspired visualization of the Gargantua black hol
 - **Photon Sphere**: Glowing ring where photons orbit the black hole
 - **Tap to explain**: Tap, click or hover over any part of the image to learn what it is (event horizon, photon ring, bright or dim side of the disk, the lensed far side, bent starlight), with a live number for that spot
 - **Labels**: The "i" button shows named dots that follow the view
+- **Views**: The Views button glides the camera to a classic, edge-on, top, bottom, close-up or far view
+- **Loading screen**: Shown while the sky loads and the first frame is drawn, with a clear message if WebGL or the sky can't load
 - **Real-time Animation**: Time-based shader uniforms for dynamic effects
 - **Responsive**: Fullscreen rendering that adapts to window resizing
 - **Controls**: Toggle annotations and adjust animation speed
