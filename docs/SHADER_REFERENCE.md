@@ -91,11 +91,14 @@ To modify the visual appearance:
 ## Camera and interaction
 
 `GargantuaVisualization.tsx` keeps a `PerspectiveCamera` (90° vertical FOV, starting at
-`(0, 2, -10)` looking at the hole) driven by Three.js `OrbitControls`: drag to orbit, scroll or
-pinch to zoom between 4 and 30 units, double-click to reset. Panning is off so the hole stays
-centred. The camera is copied into the shader uniforms before each frame.
+`(0, 2, -10)` looking at the hole) driven by Three.js `TrackballControls`, so the view turns
+freely in every direction: sideways, up and over the poles, and a circular drag rolls it.
+Scroll or pinch zooms between 6 and 30 units (6 keeps the camera outside the disk's outer edge),
+and double-click resets. Panning is off so the hole stays centred. The camera's position and
+full orientation are copied into the shader uniforms before each frame, so the lensing is the
+same from any angle.
 
-Frames are drawn on demand: one per `change` event from the controls (including the damping
-frames as the camera eases to a stop), plus on resize and when the sky texture loads. While the
-camera is moving, the drawing buffer drops to half resolution; the frame after it comes to rest is
-drawn at full resolution.
+The trackball only moves the camera inside `update()`, so the frame loop polls it every frame
+while a drag is held or the camera is easing to a stop, and draws only on frames where the camera
+actually moved. While the camera is moving, the drawing buffer drops to half resolution; the
+frame after it comes to rest is drawn at full resolution. An idle page draws nothing.
