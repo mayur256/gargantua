@@ -1,4 +1,4 @@
-import { useRef, useEffect } from 'react';
+import { useRef } from 'react';
 import * as THREE from 'three';
 
 interface BlackHoleConfig {
@@ -13,9 +13,10 @@ export const useBlackHole = (config: BlackHoleConfig) => {
     renderer: THREE.WebGLRenderer;
     material: THREE.ShaderMaterial;
     startTime: number;
-  }>();
+  }>(undefined);
 
   const updateAnimationSpeed = (speed: number) => {
+    void speed;
     if (sceneRef.current) {
       // Speed is applied in the animation loop
       // This could be extended to modify shader uniforms
