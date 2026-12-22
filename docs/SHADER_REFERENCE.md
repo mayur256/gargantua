@@ -22,8 +22,11 @@ void main() {
 
 | Uniform | Type | Description |
 |---------|------|-------------|
-| `uSpaceTexture` | `sampler2D` | 8K space background for lensing fallback |
-| `uResolution` | `vec2` | Viewport resolution × pixel ratio |
+| `uSpaceTexture` | `sampler2D` | 4K equirectangular sky, sampled by ray direction |
+| `uResolution` | `vec2` | Drawing buffer size (viewport × pixel ratio) |
+| `uCamPos` | `vec3` | Camera position, from the Three.js `PerspectiveCamera` |
+| `uCamBasis` | `mat3` | Camera-to-world rotation (columns: right, up, back) |
+| `uTanHalfFov` | `float` | `tan(vertical FOV / 2)` |
 
 ### Constants
 
@@ -31,7 +34,8 @@ void main() {
 |----------|-------|---------|
 | `MAX_ITERATIONS` | 256 | Ray march step count |
 | `STEP_SIZE` | 0.1 | Ray march step length |
-| `camPos` | (0, 2, -10) | Camera position in world space |
+| `ESCAPE_RADIUS` | 20.0 | Rays beyond this, heading outward, see only the sky |
+| `MIRROR_X` | (-1, 1, 1) | Maps Three.js world space to the shader's (mirrored on X) |
 | `blackholePos` | (0, 0, 0) | Black hole center |
 | `innerDiskRadius` | 2.0 | Accretion disk inner edge |
 | `outerDiskRadius` | 5.0 | Accretion disk outer edge |
@@ -40,7 +44,8 @@ void main() {
 
 ### Algorithm
 
-1. **UV → Ray Direction**: Map screen UV to normalized ray direction with aspect correction
+1. **Camera ray**: Map screen UV to a view-space direction (`-Z` forward, scaled by `uTanHalfFov` and aspect), rotate it to world space with `uCamBasis`, start at `uCamPos`
+   - If the camera is outside `ESCAPE_RADIUS`, jump the ray straight to that sphere (or return the sky if it misses)
 2. **Angular Momentum**: `h² = |cross(rayPos, rayDir)|²` — conserved quantity for deflection
 3. **Ray March Loop** (256 iterations):
    - Check if ray hit event horizon (`dist < 1.0`) → return black
@@ -48,7 +53,7 @@ void main() {
    - Check disk intersection via y-sign change
    - If in disk: compute Doppler shift, gravitational redshift, density (FBM), color
    - Advance ray position
-4. **Escape**: Sample space texture with final ray direction
+4. **Escape**: Sample the equirectangular sky with the final ray direction. Mip gradients come from the camera ray in `main()` (where derivatives are defined), using whichever of `u` or a seam-shifted `u` changes less, so there is no line at the seam
 
 ### Physics Functions
 
@@ -82,3 +87,15 @@ To modify the visual appearance:
 - Implement proper Einstein ring rendering
 - Multi-pass rendering for glow/bloom post-processing
 - Adaptive step size based on distance to black hole
+
+## Camera and interaction
+
+`GargantuaVisualization.tsx` keeps a `PerspectiveCamera` (90° vertical FOV, starting at
+`(0, 2, -10)` looking at the hole) driven by Three.js `OrbitControls`: drag to orbit, scroll or
+pinch to zoom between 4 and 30 units, double-click to reset. Panning is off so the hole stays
+centred. The camera is copied into the shader uniforms before each frame.
+
+Frames are drawn on demand: one per `change` event from the controls (including the damping
+frames as the camera eases to a stop), plus on resize and when the sky texture loads. While the
+camera is moving, the drawing buffer drops to half resolution; the frame after it comes to rest is
+drawn at full resolution.

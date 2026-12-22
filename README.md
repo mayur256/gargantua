@@ -4,6 +4,7 @@ An interactive, scientifically inspired visualization of the Gargantua black hol
 
 ## Features
 
+- **3D camera**: Drag to orbit the black hole, scroll or pinch to zoom, double-click to reset
 - **Gravitational Lensing**: Simulates light bending around the black hole
 - **Event Horizon**: Accurate representation of the point of no return
 - **Accretion Disk**: Animated rotating disk with temperature gradients

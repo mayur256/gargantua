@@ -29,6 +29,8 @@ export const GargantuaVisualization = () => {
   const mountRef = useRef<HTMLDivElement>(null);
 
   const [showAnnotations] = useState(false);
+  // The "Drag to orbit" hint fades out once the visitor has moved the camera.
+  const [hasOrbited, setHasOrbited] = useState(false);
 
   const annotations: Annotation[] = [
     {
@@ -202,6 +204,7 @@ export const GargantuaVisualization = () => {
     // 'start' and 'end' bracket a drag, a pinch or a scroll-wheel step.
     const handleInteractionStart = () => {
       userIsInteracting = true;
+      setHasOrbited(true);
       // Resizing the drawing buffer clears the canvas, so redraw straight away
       // rather than showing black until the pointer first moves.
       setLowResWhileMoving(true);
@@ -295,6 +298,13 @@ export const GargantuaVisualization = () => {
       /> */}
 
       <ContributeBadge />
+
+      <div
+        className={`orbit-hint${hasOrbited ? ' orbit-hint--hidden' : ''}`}
+        aria-hidden={hasOrbited}
+      >
+        Drag to orbit · Scroll or pinch to zoom · Double-click to reset
+      </div>
 
       {/* Title */}
       <div style={{
