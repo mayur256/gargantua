@@ -102,3 +102,15 @@ The trackball only moves the camera inside `update()`, so the frame loop polls i
 while a drag is held or the camera is easing to a stop, and draws only on frames where the camera
 actually moved. While the camera is moving, the drawing buffer drops to half resolution; the
 frame after it comes to rest is drawn at full resolution. An idle page draws nothing.
+
+## Tooltips (JavaScript copy of the ray march)
+
+`src/physics/traceRay.ts` repeats the shader's march for a single ray, with the same constants,
+force law, step sizes, escape jump and disk test. A tap or hover builds the ray for that pixel the
+way `main()` does (`screenRay.ts`) and classifies what it hit: event horizon, photon ring (escaped
+after coming within ~1.6 horizon radii, the photon sphere being at 1.5), near or far side of the
+disk (with the shader's Doppler factor), bent sky or plain sky. `describeHit.ts` turns that into the
+tooltip text. **If you change a constant in `blackhole.frag`, change it in `traceRay.ts` too.**
+
+The "i" labels trace a coarse grid (about 1,000 rays) once each time the camera stops, so they sit
+on the lensed image. None of this touches the GPU or causes a redraw.
