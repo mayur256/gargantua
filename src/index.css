@@ -111,3 +111,71 @@ body {
     transition: none;
   }
 }
+
+/* Tooltips that explain the part of the black hole under the pointer or finger. */
+.info-tooltip,
+.info-card {
+  position: fixed;
+  z-index: 300;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(8, 8, 12, 0.88);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  color: #fff;
+  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  font-size: 14px;
+  line-height: 1.45;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.5);
+}
+
+/* Never catches the mouse, so hovering stays smooth and drags start on the canvas. */
+.info-tooltip {
+  pointer-events: none;
+}
+
+.info-card {
+  left: max(12px, env(safe-area-inset-left));
+  right: max(12px, env(safe-area-inset-right));
+  bottom: max(12px, env(safe-area-inset-bottom));
+  max-width: 520px;
+  margin: 0 auto;
+}
+
+.info-card__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.info-card__close {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border: none;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.info-tooltip__title {
+  display: block;
+  font-size: 15px;
+  color: #ffcf8a;
+}
+
+.info-tooltip__body {
+  margin-top: 6px;
+  color: rgba(255, 255, 255, 0.9);
+}
+
+.info-tooltip__detail {
+  margin-top: 6px;
+  font-size: 13px;
+  color: rgba(255, 255, 255, 0.65);
+}
