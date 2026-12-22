@@ -5,6 +5,8 @@ import { ContributeBadge } from './ContributeBadge';
 import { InfoTooltip, type TooltipState } from './InfoTooltip';
 import { traceTap } from '../physics/screenRay';
 import { describeHit } from '../physics/describeHit';
+import { findLabels, type ScreenLabel } from '../physics/findLabels';
+import { InfoLabels, InfoToggle } from './InfoLabels';
 import vertexShader from '../shaders/blackhole.vert?raw';
 import fragmentShader from '../shaders/blackhole.frag?raw';
 
@@ -26,6 +28,8 @@ const TAP_MAX_MS = 450;
 const HOVER_DELAY_MS = 350;
 // Finger taps also check this far around the tap, because the photon ring is thin.
 const TOUCH_TAP_RADIUS = 10; // px
+// One shared empty list, so clearing labels on every camera frame doesn't re-render.
+const NO_LABELS: ScreenLabel[] = [];
 
 export const GargantuaVisualization = () => {
   const mountRef = useRef<HTMLDivElement>(null);
@@ -34,6 +38,25 @@ export const GargantuaVisualization = () => {
   const [hasOrbited, setHasOrbited] = useState(false);
 
   const [tooltip, setTooltip] = useState<TooltipState | null>(null);
+  const [showLabels, setShowLabels] = useState(false);
+  const [labels, setLabels] = useState<ScreenLabel[]>(NO_LABELS);
+  // Goes up each time the camera comes to rest, so labels are placed again.
+  const [restCount, setRestCount] = useState(0);
+  const viewCameraRef = useRef<THREE.PerspectiveCamera | null>(null);
+
+  // Place the labels once the camera is still. This traces about a thousand rays in
+  // JavaScript, once per stop, and only while labels are switched on.
+  useEffect(() => {
+    const camera = viewCameraRef.current;
+    if (!showLabels || !camera) {
+      setLabels(NO_LABELS);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setLabels(findLabels(camera, window.innerWidth, window.innerHeight));
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [showLabels, restCount]);
 
   useEffect(() => {
     const mount = mountRef.current;
@@ -98,6 +121,7 @@ export const GargantuaVisualization = () => {
     );
     viewCamera.position.copy(INITIAL_CAMERA_POSITION);
     viewCamera.lookAt(BLACK_HOLE_CENTER);
+    viewCameraRef.current = viewCamera;
 
     const material = new THREE.ShaderMaterial({
       vertexShader,
@@ -138,6 +162,7 @@ export const GargantuaVisualization = () => {
     // the camera during this frame's update().
     let needsDraw = true;
     let cameraMoved = false;
+    let movedSinceRest = true; // the first still frame counts as a stop
 
     const requestRender = () => {
       if (disposed || !textureLoaded || frameId) return;
@@ -154,6 +179,10 @@ export const GargantuaVisualization = () => {
         } else if (!cameraMoved) {
           // The camera has come to rest, so draw this frame at full resolution.
           setLowResWhileMoving(false);
+          if (movedSinceRest) {
+            movedSinceRest = false;
+            setRestCount((n) => n + 1);
+          }
         }
         if (!needsDraw) return;
         needsDraw = false;
@@ -193,7 +222,9 @@ export const GargantuaVisualization = () => {
     // The trackball remembers the camera as it is now, so reset() returns here.
     const handleCameraChange = () => {
       cameraMoved = true;
+      movedSinceRest = true;
       setTooltip(null); // it described what was under the pointer before the move
+      setLabels(NO_LABELS); // hidden while moving, placed again when it stops
       redraw();
     };
     controls.addEventListener('change', handleCameraChange);
@@ -305,6 +336,9 @@ export const GargantuaVisualization = () => {
       viewCamera.updateProjectionMatrix();
       controls.handleResize(); // the trackball maps drags using the screen size
       updateResolution();
+      movedSinceRest = true;
+      setTooltip(null);
+      setLabels(NO_LABELS);
       redraw();
     };
     window.addEventListener('resize', handleResize);
@@ -343,6 +377,7 @@ export const GargantuaVisualization = () => {
       material.dispose();
       renderer.dispose();
       if (canvas.parentNode === mount) mount.removeChild(canvas);
+      viewCameraRef.current = null;
     };
   }, []);
 
@@ -380,6 +415,22 @@ export const GargantuaVisualization = () => {
       }}>
         Gargantua Black Hole
       </div>
+
+      <InfoToggle on={showLabels} onToggle={() => setShowLabels((on) => !on)} />
+      {showLabels && (
+        <InfoLabels
+          labels={labels}
+          onSelect={(label) => {
+            const touch = window.matchMedia('(hover: none)').matches;
+            setTooltip({
+              description: describeHit(label.hit, viewCameraRef.current?.position.length() ?? 0),
+              x: label.x,
+              y: label.y,
+              mode: touch ? 'card' : 'float',
+            });
+          }}
+        />
+      )}
 
       {tooltip && <InfoTooltip tooltip={tooltip} onClose={() => setTooltip(null)} />}
     </div>
