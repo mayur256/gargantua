@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { Tooltip } from 'react-tooltip';
 // import { Controls } from './Controls';
 import { ContributeBadge } from './ContributeBadge';
@@ -12,6 +13,10 @@ import fragmentShader from '../shaders/blackhole.frag?raw';
 const VIEW_FOV = 90;
 const INITIAL_CAMERA_POSITION = new THREE.Vector3(0, 2, -10);
 const BLACK_HOLE_CENTER = new THREE.Vector3(0, 0, 0);
+// Closest the camera may get: outside the disk's inner edge (2) and well clear of
+// the horizon (1), where the step size and redshift maths stay well behaved.
+const MIN_CAMERA_DISTANCE = 4;
+const MAX_CAMERA_DISTANCE = 30;
 
 interface Annotation {
   id: string;
@@ -149,12 +154,34 @@ export const GargantuaVisualization = () => {
       frameId = requestAnimationFrame(() => {
         frameId = 0;
         if (disposed) return;
+        // While damping is easing the camera to a stop, update() moves it a little and
+        // fires 'change', which queues the next frame. Once it settles, frames stop.
+        controls.update();
         syncCameraUniforms();
         renderer.render(scene, quadCamera);
       });
     };
 
     updateResolution();
+
+    // Drag to orbit, scroll or pinch to zoom. The controls fire 'change' whenever the
+    // camera moves, and we draw one frame per change, so an idle page costs nothing.
+    const controls = new OrbitControls(viewCamera, renderer.domElement);
+    controls.target.copy(BLACK_HOLE_CENTER);
+    controls.enablePan = false; // keep the hole in the middle of the screen
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.08;
+    controls.rotateSpeed = 0.5;
+    controls.zoomSpeed = 0.8;
+    controls.minDistance = MIN_CAMERA_DISTANCE;
+    controls.maxDistance = MAX_CAMERA_DISTANCE;
+    controls.update();
+    controls.saveState(); // so a double-click can return to the opening view
+    controls.addEventListener('change', requestRender);
+
+    // Double-click (or double-tap) goes back to the opening view.
+    const handleDoubleClick = () => controls.reset();
+    renderer.domElement.addEventListener('dblclick', handleDoubleClick);
 
     // 4K is enough: on a 1080p or 1440p screen the 8K version was being shrunk anyway,
     // and it used about 4x the GPU memory and download size.
@@ -199,6 +226,9 @@ export const GargantuaVisualization = () => {
       disposed = true;
       if (frameId) cancelAnimationFrame(frameId);
       window.removeEventListener('resize', handleResize);
+      controls.removeEventListener('change', requestRender);
+      canvas.removeEventListener('dblclick', handleDoubleClick);
+      controls.dispose();
       canvas.removeEventListener('webglcontextlost', handleContextLost);
       canvas.removeEventListener('webglcontextrestored', handleContextRestored);
       spaceTexture?.dispose();
