@@ -7,6 +7,9 @@ import { traceTap } from '../physics/screenRay';
 import { describeHit } from '../physics/describeHit';
 import { findLabels, type ScreenLabel } from '../physics/findLabels';
 import { InfoLabels, InfoToggle } from './InfoLabels';
+import { ViewMenu } from './ViewMenu';
+import { LoadingScreen, type LoadState } from './LoadingScreen';
+import type { ViewPreset } from '../views';
 import vertexShader from '../shaders/blackhole.vert?raw';
 import fragmentShader from '../shaders/blackhole.frag?raw';
 
@@ -34,6 +37,8 @@ const NO_LABELS: ScreenLabel[] = [];
 // Moves smaller than this keep the tooltip and labels up instead of flickering them.
 const SIGNIFICANT_TURN = THREE.MathUtils.degToRad(1.5);
 const SIGNIFICANT_ZOOM = 0.02; // 2% of the distance to the hole
+// How long the camera takes to glide to a picked view.
+const GLIDE_MS = 1100;
 
 export const GargantuaVisualization = () => {
   const mountRef = useRef<HTMLDivElement>(null);
@@ -47,6 +52,9 @@ export const GargantuaVisualization = () => {
   // Goes up each time the camera comes to rest, so labels are placed again.
   const [restCount, setRestCount] = useState(0);
   const viewCameraRef = useRef<THREE.PerspectiveCamera | null>(null);
+  const [loadState, setLoadState] = useState<LoadState>('loading-sky');
+  // Set by the effect below; glides the camera to a picked view.
+  const goToViewRef = useRef<(preset: ViewPreset) => void>(() => {});
 
   // Place the labels once the camera is still. This traces about a thousand rays in
   // JavaScript, once per stop, and only while labels are switched on.
@@ -78,6 +86,7 @@ export const GargantuaVisualization = () => {
       });
     } catch (err) {
       console.error('WebGL is not available', err);
+      setLoadState('no-webgl');
       return;
     }
 
@@ -167,6 +176,35 @@ export const GargantuaVisualization = () => {
     let needsDraw = true;
     let cameraMoved = false;
     let movedSinceRest = true; // the first still frame counts as a stop
+    let firstFrameDrawn = false;
+
+    // A glide to a picked view: turn the camera from one orientation to the other
+    // around the hole while easing the distance. Position follows from orientation,
+    // because the camera always looks at the hole.
+    let glide: {
+      fromRotation: THREE.Quaternion;
+      toRotation: THREE.Quaternion;
+      fromDistance: number;
+      toDistance: number;
+      start: number;
+      duration: number;
+    } | null = null;
+    const glideRotation = new THREE.Quaternion();
+    const stepGlide = (now: number) => {
+      if (!glide) return;
+      const t = glide.duration > 0 ? Math.min(1, (now - glide.start) / glide.duration) : 1;
+      const eased = t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2;
+      glideRotation.slerpQuaternions(glide.fromRotation, glide.toRotation, eased);
+      const distance = glide.fromDistance * (glide.toDistance / glide.fromDistance) ** eased;
+      viewCamera.quaternion.copy(glideRotation);
+      viewCamera.position
+        .set(0, 0, 1)
+        .applyQuaternion(glideRotation)
+        .multiplyScalar(distance)
+        .add(BLACK_HOLE_CENTER);
+      viewCamera.up.set(0, 1, 0).applyQuaternion(glideRotation);
+      if (t >= 1) glide = null;
+    };
 
     const requestRender = () => {
       if (disposed || !textureLoaded || frameId) return;
@@ -177,8 +215,16 @@ export const GargantuaVisualization = () => {
         // while a drag is held or the camera is still easing to a stop. It fires
         // 'change' when the camera moved, which queues the next frame.
         cameraMoved = false;
-        controls.update();
-        if (userIsInteracting) {
+        const gliding = glide !== null;
+        if (gliding) {
+          // The glide moves the camera itself, so leave the trackball out this frame.
+          stepGlide(performance.now());
+          handleCameraChange();
+          setLowResWhileMoving(true);
+        } else {
+          controls.update();
+        }
+        if (userIsInteracting || gliding) {
           requestRender(); // keep polling until the pointer is released
         } else if (!cameraMoved) {
           // The camera has come to rest, so draw this frame at full resolution.
@@ -193,6 +239,10 @@ export const GargantuaVisualization = () => {
         needsDraw = false;
         syncCameraUniforms();
         renderer.render(scene, quadCamera);
+        if (!firstFrameDrawn) {
+          firstFrameDrawn = true;
+          setLoadState('ready');
+        }
       });
     };
 
@@ -258,6 +308,7 @@ export const GargantuaVisualization = () => {
     // 'start' and 'end' bracket a drag, a pinch or a scroll-wheel step.
     const handleInteractionStart = () => {
       userIsInteracting = true;
+      glide = null; // a drag or zoom takes over from a glide in progress
       setHasOrbited(true);
       requestRender(); // poll the trackball while the pointer is down
     };
@@ -333,24 +384,57 @@ export const GargantuaVisualization = () => {
     renderer.domElement.addEventListener('pointerleave', handlePointerLeave);
 
     // Double-click (or double-tap) goes back to the opening view.
-    const handleDoubleClick = () => controls.reset();
+    const handleDoubleClick = () => {
+      glide = null;
+      controls.reset();
+    };
+
+    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    goToViewRef.current = (preset) => {
+      const toRotation = new THREE.Quaternion().setFromRotationMatrix(
+        new THREE.Matrix4().lookAt(preset.position, BLACK_HOLE_CENTER, preset.up),
+      );
+      glide = {
+        fromRotation: viewCamera.quaternion.clone(),
+        toRotation,
+        fromDistance: viewCamera.position.distanceTo(BLACK_HOLE_CENTER),
+        toDistance: preset.position.distanceTo(BLACK_HOLE_CENTER),
+        start: performance.now(),
+        duration: reduceMotion ? 0 : GLIDE_MS,
+      };
+      setHasOrbited(true);
+      redraw();
+    };
     renderer.domElement.addEventListener('dblclick', handleDoubleClick);
 
     // 4K is enough: on a 1080p or 1440p screen the 8K version was being shrunk anyway,
     // and it used about 4x the GPU memory and download size.
-    new THREE.TextureLoader().load('./space_4k.jpg', (texture) => {
-      if (disposed) {
-        texture.dispose();
-        return;
-      }
-      // The sky is equirectangular and the shader picks its mip level by hand,
-      // so it needs mipmaps and must wrap across the seam.
-      texture.wrapS = THREE.RepeatWrapping;
-      spaceTexture = texture;
-      material.uniforms.uSpaceTexture.value = texture;
-      textureLoaded = true;
-      redraw();
-    });
+    let firstDrawTimer = 0;
+    new THREE.TextureLoader().load(
+      './space_4k.jpg',
+      (texture) => {
+        if (disposed) {
+          texture.dispose();
+          return;
+        }
+        // The sky is equirectangular and the shader picks its mip level by hand,
+        // so it needs mipmaps and must wrap across the seam.
+        texture.wrapS = THREE.RepeatWrapping;
+        spaceTexture = texture;
+        material.uniforms.uSpaceTexture.value = texture;
+        textureLoaded = true;
+        // Compiling the shader for the first frame can hold up the page for a few
+        // seconds on slow machines, so let "Drawing the black hole" show first.
+        setLoadState('drawing');
+        firstDrawTimer = window.setTimeout(redraw, 50);
+      },
+      undefined,
+      (err) => {
+        if (disposed) return;
+        console.error('Could not load the sky texture', err);
+        setLoadState('sky-error');
+      },
+    );
 
     const handleResize = () => {
       renderer.setPixelRatio(getPixelRatio());
@@ -382,6 +466,8 @@ export const GargantuaVisualization = () => {
     return () => {
       disposed = true;
       if (frameId) cancelAnimationFrame(frameId);
+      window.clearTimeout(firstDrawTimer);
+      goToViewRef.current = () => {};
       window.removeEventListener('resize', handleResize);
       controls.removeEventListener('change', handleCameraChange);
       controls.removeEventListener('start', handleInteractionStart);
@@ -425,20 +511,11 @@ export const GargantuaVisualization = () => {
         Drag to rotate · Scroll or pinch to zoom · Tap any part to learn about it
       </div>
 
-      {/* Title */}
-      <div style={{
-        position: 'absolute',
-        top: '20px',
-        left: '20px',
-        color: 'white',
-        fontSize: '24px',
-        fontWeight: 'bold',
-        textShadow: '2px 2px 4px rgba(0,0,0,0.8)',
-        zIndex: 100
-      }}>
+      <div className="app-title">
         Gargantua Black Hole
       </div>
 
+      <ViewMenu onSelect={(preset) => goToViewRef.current(preset)} />
       <InfoToggle on={showLabels} onToggle={() => setShowLabels((on) => !on)} />
       {showLabels && (
         <InfoLabels
@@ -456,6 +533,8 @@ export const GargantuaVisualization = () => {
       )}
 
       {tooltip && <InfoTooltip tooltip={tooltip} onClose={() => setTooltip(null)} />}
+
+      <LoadingScreen state={loadState} />
     </div>
   );
 };
