@@ -38,7 +38,7 @@ pnpm preview        # Preview production build locally
 - GLSL files live in `src/shaders/`
 - Imported via Vite `?raw` suffix: `import frag from './shaders/blackhole.frag?raw'`
 - Uniforms passed via `THREE.ShaderMaterial({ uniforms: {...} })`
-- Current uniforms: `uSpaceTexture` (sampler2D), `uResolution` (vec2)
+- Current uniforms: `uSpaceTexture` (sampler2D), `uResolution` (vec2), `uCamPos` (vec3), `uCamBasis` (mat3), `uTanHalfFov` (float). See `SHADER_REFERENCE.md`
 
 ### Styling
 - Inline styles (React `style` prop) — no CSS-in-JS or CSS modules

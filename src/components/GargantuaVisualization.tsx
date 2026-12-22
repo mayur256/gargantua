@@ -1,10 +1,22 @@
 import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
+import { TrackballControls } from 'three/examples/jsm/controls/TrackballControls.js';
 import { Tooltip } from 'react-tooltip';
 // import { Controls } from './Controls';
 import { ContributeBadge } from './ContributeBadge';
 import vertexShader from '../shaders/blackhole.vert?raw';
 import fragmentShader from '../shaders/blackhole.frag?raw';
+
+// Close to the old fixed shader camera: 90 degree vertical field of view, 2 units
+// above the disk and 10 units back. The old camera looked straight ahead; this one
+// looks at the hole, so the hole now sits in the middle of the screen.
+const VIEW_FOV = 90;
+const INITIAL_CAMERA_POSITION = new THREE.Vector3(0, 2, -10);
+const BLACK_HOLE_CENTER = new THREE.Vector3(0, 0, 0);
+// Closest the camera may get: just outside the disk's outer edge (5). Any closer and
+// the camera could sit inside the disk, where every ray would count as a disk hit.
+const MIN_CAMERA_DISTANCE = 6;
+const MAX_CAMERA_DISTANCE = 30;
 
 interface Annotation {
   id: string;
@@ -17,6 +29,8 @@ export const GargantuaVisualization = () => {
   const mountRef = useRef<HTMLDivElement>(null);
 
   const [showAnnotations] = useState(false);
+  // The "Drag to orbit" hint fades out once the visitor has moved the camera.
+  const [hasOrbited, setHasOrbited] = useState(false);
 
   const annotations: Annotation[] = [
     {
@@ -77,8 +91,15 @@ export const GargantuaVisualization = () => {
       console.warn(`Software WebGL detected (${gpuName}); rendering at reduced resolution.`);
     }
 
+    // While the camera is moving, draw at half resolution (a quarter of the pixels)
+    // so dragging stays smooth, then draw one sharp frame once it comes to rest.
+    const MOVING_RESOLUTION_SCALE = 0.5;
+    let lowResWhileMoving = false;
+
     const getPixelRatio = () =>
-      Math.min(window.devicePixelRatio, MAX_PIXEL_RATIO) * (isSoftware ? 0.5 : 1);
+      Math.min(window.devicePixelRatio, MAX_PIXEL_RATIO) *
+      (isSoftware ? 0.5 : 1) *
+      (lowResWhileMoving ? MOVING_RESOLUTION_SCALE : 1);
 
     renderer.setPixelRatio(getPixelRatio());
     renderer.setSize(window.innerWidth, window.innerHeight);
@@ -88,17 +109,42 @@ export const GargantuaVisualization = () => {
 
     // A full-screen quad in clip space: no FOV maths, and resizing cannot distort it.
     const scene = new THREE.Scene();
-    const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+    const quadCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
     const geometry = new THREE.PlaneGeometry(2, 2);
+
+    // The 3D view. The shader ray-marches from this camera, so moving it moves the
+    // viewer around the black hole. The opening view is close to the old fixed camera.
+    const viewCamera = new THREE.PerspectiveCamera(
+      VIEW_FOV,
+      window.innerWidth / window.innerHeight,
+      0.1,
+      100,
+    );
+    viewCamera.position.copy(INITIAL_CAMERA_POSITION);
+    viewCamera.lookAt(BLACK_HOLE_CENTER);
+
     const material = new THREE.ShaderMaterial({
       vertexShader,
       fragmentShader,
       uniforms: {
         uSpaceTexture: { value: null },
         uResolution: { value: new THREE.Vector2() },
+        uCamPos: { value: new THREE.Vector3() },
+        uCamBasis: { value: new THREE.Matrix3() },
+        uTanHalfFov: { value: 1 },
       },
     });
     scene.add(new THREE.Mesh(geometry, material));
+
+    // Copy the view camera into the shader before each draw.
+    const syncCameraUniforms = () => {
+      viewCamera.updateMatrixWorld();
+      material.uniforms.uCamPos.value.copy(viewCamera.position);
+      material.uniforms.uCamBasis.value.setFromMatrix4(viewCamera.matrixWorld);
+      material.uniforms.uTanHalfFov.value = Math.tan(
+        THREE.MathUtils.degToRad(viewCamera.fov) / 2,
+      );
+    };
 
     let disposed = false;
     let textureLoaded = false;
@@ -110,18 +156,90 @@ export const GargantuaVisualization = () => {
       material.uniforms.uResolution.value.copy(size);
     };
 
-    // The scene is static (nothing in the shader depends on time), so render only
-    // when something changes instead of re-running the heavy shader 60 times a second.
+    // Nothing in the shader depends on time, so render only when the camera moves or
+    // the window changes, instead of re-running the heavy shader 60 times a second.
+    // needsDraw says the picture is out of date; cameraMoved says the controls moved
+    // the camera during this frame's update().
+    let needsDraw = true;
+    let cameraMoved = false;
+
     const requestRender = () => {
       if (disposed || !textureLoaded || frameId) return;
       frameId = requestAnimationFrame(() => {
         frameId = 0;
         if (disposed) return;
-        renderer.render(scene, camera);
+        // The trackball only moves the camera inside update(), so call it every frame
+        // while a drag is held or the camera is still easing to a stop. It fires
+        // 'change' when the camera moved, which queues the next frame.
+        cameraMoved = false;
+        controls.update();
+        if (userIsInteracting) {
+          requestRender(); // keep polling until the pointer is released
+        } else if (!cameraMoved) {
+          // The camera has come to rest, so draw this frame at full resolution.
+          setLowResWhileMoving(false);
+        }
+        if (!needsDraw) return;
+        needsDraw = false;
+        syncCameraUniforms();
+        renderer.render(scene, quadCamera);
       });
     };
 
+    const redraw = () => {
+      needsDraw = true;
+      requestRender();
+    };
+
     updateResolution();
+
+    const setLowResWhileMoving = (lowRes: boolean) => {
+      if (lowResWhileMoving === lowRes) return;
+      lowResWhileMoving = lowRes;
+      renderer.setPixelRatio(getPixelRatio());
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      updateResolution();
+      needsDraw = true; // resizing the drawing buffer clears the canvas
+    };
+    let userIsInteracting = false;
+
+    // A trackball turns the view freely in every direction: sideways, up and over the
+    // poles, and a circular drag rolls it. Scroll or pinch zooms. Frames are drawn only
+    // when the camera moves, so an idle page costs nothing.
+    const controls = new TrackballControls(viewCamera, renderer.domElement);
+    controls.target.copy(BLACK_HOLE_CENTER);
+    controls.noPan = true; // keep the hole in the middle of the screen
+    controls.rotateSpeed = 2.5;
+    controls.zoomSpeed = 1.0;
+    controls.dynamicDampingFactor = 0.15; // eases to a stop after you let go
+    controls.minDistance = MIN_CAMERA_DISTANCE;
+    controls.maxDistance = MAX_CAMERA_DISTANCE;
+    // The trackball remembers the camera as it is now, so reset() returns here.
+    const handleCameraChange = () => {
+      cameraMoved = true;
+      redraw();
+    };
+    controls.addEventListener('change', handleCameraChange);
+
+    // 'start' and 'end' bracket a drag, a pinch or a scroll-wheel step.
+    const handleInteractionStart = () => {
+      userIsInteracting = true;
+      setHasOrbited(true);
+      // Resizing the drawing buffer clears the canvas, so redraw straight away
+      // rather than showing black until the pointer first moves.
+      setLowResWhileMoving(true);
+      redraw();
+    };
+    const handleInteractionEnd = () => {
+      userIsInteracting = false;
+      requestRender(); // keeps updating while the camera eases to a stop
+    };
+    controls.addEventListener('start', handleInteractionStart);
+    controls.addEventListener('end', handleInteractionEnd);
+
+    // Double-click (or double-tap) goes back to the opening view.
+    const handleDoubleClick = () => controls.reset();
+    renderer.domElement.addEventListener('dblclick', handleDoubleClick);
 
     // 4K is enough: on a 1080p or 1440p screen the 8K version was being shrunk anyway,
     // and it used about 4x the GPU memory and download size.
@@ -130,17 +248,23 @@ export const GargantuaVisualization = () => {
         texture.dispose();
         return;
       }
+      // The sky is equirectangular and the shader picks its mip level by hand,
+      // so it needs mipmaps and must wrap across the seam.
+      texture.wrapS = THREE.RepeatWrapping;
       spaceTexture = texture;
       material.uniforms.uSpaceTexture.value = texture;
       textureLoaded = true;
-      requestRender();
+      redraw();
     });
 
     const handleResize = () => {
       renderer.setPixelRatio(getPixelRatio());
       renderer.setSize(window.innerWidth, window.innerHeight);
+      viewCamera.aspect = window.innerWidth / window.innerHeight;
+      viewCamera.updateProjectionMatrix();
+      controls.handleResize(); // the trackball maps drags using the screen size
       updateResolution();
-      requestRender();
+      redraw();
     };
     window.addEventListener('resize', handleResize);
 
@@ -151,7 +275,7 @@ export const GargantuaVisualization = () => {
       event.preventDefault();
       console.warn('WebGL context lost');
     };
-    const handleContextRestored = () => requestRender();
+    const handleContextRestored = () => redraw();
     canvas.addEventListener('webglcontextlost', handleContextLost);
     canvas.addEventListener('webglcontextrestored', handleContextRestored);
 
@@ -161,6 +285,11 @@ export const GargantuaVisualization = () => {
       disposed = true;
       if (frameId) cancelAnimationFrame(frameId);
       window.removeEventListener('resize', handleResize);
+      controls.removeEventListener('change', handleCameraChange);
+      controls.removeEventListener('start', handleInteractionStart);
+      controls.removeEventListener('end', handleInteractionEnd);
+      canvas.removeEventListener('dblclick', handleDoubleClick);
+      controls.dispose();
       canvas.removeEventListener('webglcontextlost', handleContextLost);
       canvas.removeEventListener('webglcontextrestored', handleContextRestored);
       spaceTexture?.dispose();
@@ -190,6 +319,13 @@ export const GargantuaVisualization = () => {
       /> */}
 
       <ContributeBadge />
+
+      <div
+        className={`orbit-hint${hasOrbited ? ' orbit-hint--hidden' : ''}`}
+        aria-hidden={hasOrbited}
+      >
+        Drag to rotate any way · Scroll or pinch to zoom · Double-click to reset
+      </div>
 
       {/* Title */}
       <div style={{

@@ -1,6 +1,10 @@
 varying vec2 vUv;
 uniform sampler2D uSpaceTexture;
 uniform vec2 uResolution;
+// The view comes from a regular Three.js PerspectiveCamera, so it can move in 3D.
+uniform vec3 uCamPos;      // camera position in Three.js world space
+uniform mat3 uCamBasis;    // camera-to-world rotation (right, up, back columns)
+uniform float uTanHalfFov; // tan(vertical fov / 2)
 
 #define MAX_ITERATIONS 256
 #define STEP_SIZE 0.1
@@ -12,7 +16,10 @@ uniform vec2 uResolution;
 #define PI 3.1415926535897932384626433832795
 #define TAU 6.283185307179586476925286766559
 
-const vec3 camPos = vec3(0.0, 2.0, -10.0);
+// The shader's world is mirrored on X compared to Three.js (the original fixed camera
+// had screen-right = +X while looking down +Z). Mirroring keeps the disk spinning the
+// same way and the bright Doppler side on the same side of the screen as before.
+const vec3 MIRROR_X = vec3(-1.0, 1.0, 1.0);
 const vec3 blackholePos = vec3(0.0, 0.0, 0.0);
 float innerDiskRadius = 2.0;
 float outerDiskRadius = 5.0;
@@ -51,7 +58,54 @@ float fbm(vec3 pos, const int numOctaves, const float iterScale, const float det
     return t;
 }
 
-vec4 raytrace(vec3 rayDir, vec3 rayPos) {
+// The sky image is equirectangular (2:1), so look it up by direction. That way the
+// stars wrap all the way round and the sky stays right from any camera angle.
+vec2 skyUv(vec3 dir) {
+    return vec2(
+        atan(dir.z, dir.x) / TAU + 0.5,
+        asin(clamp(dir.y, -1.0, 1.0)) / PI + 0.5
+    );
+}
+
+// Screen-space derivatives for the sky lookup, taken from the camera ray in main()
+// where every pixel runs the same code (derivatives inside the march loop would be
+// undefined where neighbouring pixels branch differently). u jumps from 1 back to 0
+// at the seam, so use whichever of u or a seam-shifted u changes less; that avoids
+// a visible line down the sky.
+void skyGradients(vec3 dir, out vec2 dx, out vec2 dy) {
+    vec2 uv = skyUv(dir);
+    float uShifted = fract(uv.x + 0.5);
+    dx = vec2(dFdx(uv.x), dFdx(uv.y));
+    dy = vec2(dFdy(uv.x), dFdy(uv.y));
+    vec2 dxs = vec2(dFdx(uShifted), dx.y);
+    vec2 dys = vec2(dFdy(uShifted), dy.y);
+    if (abs(dxs.x) + abs(dys.x) < abs(dx.x) + abs(dy.x)) {
+        dx = dxs;
+        dy = dys;
+    }
+}
+
+vec4 sampleSky(vec3 dir, vec2 dx, vec2 dy) {
+    return textureGrad(uSpaceTexture, skyUv(dir), dx, dy);
+}
+
+vec4 raytrace(vec3 rayDir, vec3 rayPos, vec2 skyDx, vec2 skyDy) {
+    // When the camera is zoomed out past ESCAPE_RADIUS, the space in between bends
+    // light by a negligible amount, so jump the ray straight to that sphere instead
+    // of marching through empty space. Rays that miss the sphere just see the sky.
+    // (cross(rayPos, rayDir) is the same anywhere on a straight line, so the
+    // angular momentum below is unchanged by the jump.)
+    float startDist2 = dot(rayPos, rayPos);
+    if (startDist2 > ESCAPE_RADIUS * ESCAPE_RADIUS) {
+        float b = dot(rayPos, rayDir);
+        float c = startDist2 - ESCAPE_RADIUS * ESCAPE_RADIUS;
+        float disc = b * b - c;
+        if (b >= 0.0 || disc <= 0.0) {
+            return sampleSky(rayDir, skyDx, skyDy);
+        }
+        rayPos += rayDir * (-b - sqrt(disc));
+    }
+
     vec3 angularMomentum = cross(rayPos, rayDir);
     float h2 = dot(angularMomentum, angularMomentum);
 
@@ -82,7 +136,7 @@ vec4 raytrace(vec3 rayDir, vec3 rayPos) {
             float dopplerShift = sqrt((1.0 - velocity) / (1.0 + velocity));
 
             // compute gravitational shift of the matter and light
-            float gravitationalShift = sqrt((1.0 - 2.0 / dist) / (1.0 - 2.0 / length(camPos)));
+            float gravitationalShift = sqrt((1.0 - 2.0 / dist) / (1.0 - 2.0 / length(uCamPos)));
 
             //  calculate the density of the disk at the ray’s position:
             float diskDensity = 1.0 - length(steppedRayPos / vec3(outerDiskRadius, 1.0, outerDiskRadius));
@@ -125,17 +179,19 @@ vec4 raytrace(vec3 rayDir, vec3 rayPos) {
         rayPos = steppedRayPos;
     }
 
-    // Return the sampled space texture based on final ray direction
-    // This is a placeholder. You likely want to warp the coordinates here.
-    vec2 texCoord = 0.5 + 0.5 * rayDir.xy;  // map from [-1,1] to [0,1]
-    return texture2D(uSpaceTexture, texCoord);
+    return sampleSky(normalize(rayDir), skyDx, skyDy);
 }
 
 void main() {
     vec2 uv = (vUv - 0.5) * 2.0 * vec2(uResolution.x / uResolution.y, 1.0);
-    vec3 rayDir = normalize(vec3(uv, 1.0));
-    vec3 rayPos = camPos;
+    // Three.js cameras look down -Z in their own space.
+    vec3 viewDir = normalize(vec3(uv * uTanHalfFov, -1.0));
+    vec3 rayDir = normalize(uCamBasis * viewDir) * MIRROR_X;
+    vec3 rayPos = uCamPos * MIRROR_X;
 
-    vec4 color = raytrace(rayDir, rayPos);
+    vec2 skyDx, skyDy;
+    skyGradients(rayDir, skyDx, skyDy);
+
+    vec4 color = raytrace(rayDir, rayPos, skyDx, skyDy);
     gl_FragColor = color;
 }
